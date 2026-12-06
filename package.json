@@ -1,0 +1,46 @@
+{
+  "name": "@sohanemon/pi-extensions",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Fuzzy token pickers and TUI enhancements for Pi",
+  "license": "MIT",
+  "keywords": ["pi-package", "pi", "pi-extensions", "autocomplete"],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/sohanemon/dotfiles.git",
+    "directory": "config/ai/pi/extensions/oneman"
+  },
+  "homepage": "https://github.com/sohanemon/dotfiles/tree/main/config/ai/pi/extensions/oneman",
+  "bugs": {
+    "url": "https://github.com/sohanemon/dotfiles/issues"
+  },
+  "files": ["extensions/*.ts", "lib", "README.md", "LICENSE", "CHANGELOG.md"],
+  "pi": {
+    "extensions": [
+      "./extensions/file-picker.ts",
+      "./extensions/skill-picker.ts",
+      "./extensions/prompt-picker.ts",
+      "./extensions/symbol-picker.ts",
+      "./extensions/model-picker.ts",
+      "./extensions/autocomplete-above-input.ts",
+      "./extensions/omarchy-awake.ts"
+    ],
+    "changelogPath": "./CHANGELOG.md"
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "*",
+    "@earendil-works/pi-tui": "*"
+  },
+  "scripts": {
+    "check": "bun run typecheck && bun run test",
+    "test": "bun test",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@earendil-works/pi-coding-agent": "1.8.0",
+    "@earendil-works/pi-tui": "1.8.0",
+    "@types/bun": "^1.4.5",
+    "@types/node": "22.19.19",
+    "typescript": "7.0.2"
+  }
+}
