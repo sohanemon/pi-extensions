@@ -8,7 +8,8 @@ import { createSearchFiles, filterPathsWithFzf } from "../../lib/fuzzy-search";
 import { createTokenPickerProvider } from "../../lib/token-picker";
 import { transformPromptReference } from "../../lib/prompt-templates";
 import registerSkillPicker, { transformSkillReference } from "../skill-picker";
-import registerModelPicker, { isModelPickerAlias } from "../model-picker";
+import { createGitSearch, parseChangedFiles } from "../git-picker";
+import { normalizeHomePathQuery } from "../home-file-picker";
 
 type TestProvider = AutocompleteProvider & { calls: number };
 
@@ -48,22 +49,30 @@ function captureInputHandlers(register: (pi: ExtensionAPI) => void, commands: re
 }
 
 describe("personal Pi pickers", () => {
-	test("opens a model selector for a standalone %", async () => {
-		const model = { provider: "test", id: "model-a", name: "Model A" };
-		let selected: unknown;
-		const handlers = captureInputHandlers(registerModelPicker, [], {
-			setModel: async (value: unknown) => { selected = value; return true; },
-		});
-		const result = await handlers[0]?.({ text: "%" }, {
-			hasUI: true,
-			scopedModels: [],
-			modelRegistry: { getAvailable: () => [model] },
-			ui: { select: async (_title: string, labels: string[]) => labels[0], notify: () => undefined },
-		});
-		expect(isModelPickerAlias(" % ")).toBe(true);
-		expect(isModelPickerAlias("%foo")).toBe(false);
-		expect(result).toEqual({ action: "handled" });
-		expect(selected).toBe(model);
+	test("offers Git file, branch, and commit suggestions for %", async () => {
+		const search = createGitSearch(async (_command, args) => ({
+			code: 0,
+			stdout: args[0] === "status" ? " M src/a.ts\n" : args[0] === "branch" ? "main\n" : "abc123 Fix bug\n",
+			stderr: "",
+			killed: false,
+			truncated: false,
+		}), "/repo");
+		const items = await search("", signal());
+		expect(items).toEqual([
+			{ value: "src/a.ts", label: "File: src/a.ts" },
+			{ value: "main", label: "Branch: main" },
+			{ value: "abc123", label: "Commit: abc123 Fix bug" },
+		]);
+		const partial = createGitSearch(async (_command, args) => {
+			if (args[0] === "status") throw new Error("status unavailable");
+			return { code: 0, stdout: args[0] === "branch" ? "main\n" : "abc123 Fix bug\n", stderr: "", killed: false, truncated: false };
+		}, "/repo");
+		expect(await partial("", signal())).toEqual([
+			{ value: "main", label: "Branch: main" },
+			{ value: "abc123", label: "Commit: abc123 Fix bug" },
+		]);
+		expect(parseChangedFiles(" M src/a.ts\n?? new file.ts\nR  old.ts -> src/new.ts\n"))
+			.toEqual(["src/a.ts", "new file.ts", "src/new.ts"]);
 	});
 
 	test("suggests token matches and delegates other tokens", async () => {
@@ -77,6 +86,46 @@ describe("personal Pi pickers", () => {
 		]);
 		expect(result?.prefix).toBe("#create");
 		await provider.getSuggestions(["ordinary text"], 0, 13, { signal: signal() });
+		expect(current.calls).toBe(1);
+	});
+
+	test("supports spaces in home-path searches", async () => {
+		expect(normalizeHomePathQuery("/Documents/My Fi")).toBe("Documents/My Fi");
+		const current = createCurrentProvider();
+		const searched: string[] = [];
+		const provider = createTokenPickerProvider(current, "~", async (query) => {
+			searched.push(normalizeHomePathQuery(query));
+			return [{ value: "~/Documents/My File.txt", label: "~/Documents/My File.txt" }];
+		}, { allowSpaces: true });
+		const query = "~/Documents/My Fi";
+		const result = await provider.getSuggestions([query], 0, query.length, { signal: signal() });
+		expect(searched).toEqual(["Documents/My Fi"]);
+		expect(result?.items).toEqual([{ value: "~/Documents/My File.txt", label: "~/Documents/My File.txt" }]);
+		expect(result?.prefix).toBe(query);
+	});
+
+	test("keeps completed spaced file references from reopening during prose", async () => {
+		let searches = 0;
+		const provider = createTokenPickerProvider(createCurrentProvider(), "@", async () => {
+			searches += 1;
+			return [];
+		}, { allowSpaces: true });
+		const selectedPrefix = "@Documents/My Fi";
+		const selected = { value: "@Documents/My File.txt", label: "Documents/My File.txt" };
+		provider.applyCompletion([selectedPrefix], 0, selectedPrefix.length, selected, selectedPrefix);
+		const query = "@Documents/My File.txt and explain";
+		const result = await provider.getSuggestions([query], 0, query.length, { signal: signal() });
+		expect(result?.items).toEqual([]);
+		expect(searches).toBe(0);
+	});
+
+	test("routes to a later % picker after a completed spaced file reference", async () => {
+		const current = createCurrentProvider();
+		const provider = createTokenPickerProvider(current, "@", async () => [], { allowSpaces: true });
+		const selected = "@some path";
+		provider.applyCompletion([selected], 0, selected.length, { value: selected, label: selected }, selected);
+		const query = "@some path %branch";
+		await provider.getSuggestions([query], 0, query.length, { signal: signal() });
 		expect(current.calls).toBe(1);
 	});
 
@@ -144,6 +193,8 @@ describe("personal Pi pickers", () => {
 		try {
 			expect(await filterPathsWithFzf(["file-picker/src/index.ts", "src/file-picker.ts"], "fp", cwd))
 				.toEqual(["src/file-picker.ts", "file-picker/src/index.ts"]);
+			expect(await filterPathsWithFzf(["Documents/My File.txt", "Documents/My Folder/file.txt"], "My Fi", cwd))
+				.toEqual(["Documents/My File.txt", "Documents/My Folder/file.txt"]);
 		} finally {
 			await rm(cwd, { recursive: true, force: true });
 		}

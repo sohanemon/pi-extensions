@@ -50,13 +50,14 @@ export function createSearchFiles(
 	exec: ExtensionAPI["exec"],
 	cwd: string,
 	now: () => number = Date.now,
+	excludeGlobs: string[] = [],
 ): SearchFiles {
 	let filesPromise: Promise<string[] | undefined> | undefined;
 	let filesCachedAt = 0;
 	return async (query, signal) => {
 		if (!filesPromise || now() - filesCachedAt >= FILE_LIST_CACHE_TTL_MS) {
 			filesCachedAt = now();
-			filesPromise = exec("rg", ["--files", "--hidden", "-g", "!.git"], {
+			filesPromise = exec("rg", ["--files", "--hidden", "-g", "!.git", ...excludeGlobs.flatMap((glob) => ["-g", glob])], {
 				cwd,
 				signal,
 				timeout: 15_000,

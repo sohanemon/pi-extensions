@@ -21,7 +21,8 @@
       "./extensions/skill-picker.ts",
       "./extensions/prompt-picker.ts",
       "./extensions/symbol-picker.ts",
-      "./extensions/model-picker.ts",
+      "./extensions/git-picker.ts",
+      "./extensions/home-file-picker.ts",
       "./extensions/autocomplete-above-input.ts",
       "./extensions/omarchy-awake.ts"
     ],

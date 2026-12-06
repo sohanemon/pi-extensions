@@ -2,4 +2,5 @@
 
 ## 0.1.0
 
-- Initial public release of token pickers, autocomplete-above-input, and Omarchy awake extensions.
+- Add `%` Git picker for changed files, branches, and recent commits.
+- Add `~` home-directory file picker; retain `@` for current-directory files.

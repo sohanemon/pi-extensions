@@ -14,11 +14,12 @@ This package currently lives in the [dotfiles repository](https://github.com/soh
 
 | Extension | Trigger / behavior |
 |---|---|
-| `file-picker` | `@` searches project files and inserts a path. |
+| `file-picker` | `@` searches files under the current working directory and inserts a path. |
 | `skill-picker` | `$` suggests loaded skills; a completed skill reference invokes it. |
 | `prompt-picker` | `:` suggests prompt templates and expands a selected template. |
 | `symbol-picker` | `#` searches source declarations and inserts a symbol name. |
-| `model-picker` | `%` opens the available-model picker when entered alone. |
+| `home-file-picker` | `~` searches files under your home directory and inserts a `~/...` path. |
+| `git-picker` | A standalone `%` opens a menu to insert a changed file path, branch name, or recent commit. |
 | `autocomplete-above-input` | Places native autocomplete suggestions above the editor while keeping the input visible. |
 | `omarchy-awake` | Prevents Omarchy idle actions during agent work and restores the prior state afterward. |
 
