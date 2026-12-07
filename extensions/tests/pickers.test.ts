@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
@@ -9,7 +9,7 @@ import { createTokenPickerProvider } from "../../lib/token-picker";
 import { transformPromptReference } from "../../lib/prompt-templates";
 import registerSkillPicker, { transformSkillReference } from "../skill-picker";
 import { createGitSearch, parseChangedFiles } from "../git-picker";
-import { normalizeHomePathQuery } from "../home-file-picker";
+import { createHomeFileSearch, normalizeHomePathQuery } from "../home-file-picker";
 
 type TestProvider = AutocompleteProvider & { calls: number };
 
@@ -87,6 +87,27 @@ describe("personal Pi pickers", () => {
 		expect(result?.prefix).toBe("#create");
 		await provider.getSuggestions(["ordinary text"], 0, 13, { signal: signal() });
 		expect(current.calls).toBe(1);
+	});
+
+	test("shows only home-level entries before searching inside a selected directory", async () => {
+		const home = await mkdtemp(join(tmpdir(), "pi-home-picker-"));
+		const documents = join(home, "Documents");
+		await mkdir(join(documents, "nested"), { recursive: true });
+		await writeFile(join(home, "readme.txt"), "root");
+		await writeFile(join(documents, "guide.txt"), "nested");
+		const searchedDirectories: string[] = [];
+		const search = createHomeFileSearch(async (_command, _args, options) => {
+			searchedDirectories.push(options?.cwd ?? "");
+			return { code: 0, stdout: "guide.txt\nnested/deep.txt\n", stderr: "", killed: false, truncated: false };
+		}, home);
+		try {
+			expect(await search("", signal())).toEqual(["Documents/", "readme.txt"]);
+			expect(searchedDirectories).toEqual([]);
+			expect(await search("Documents/guide", signal())).toEqual(["Documents/guide.txt"]);
+			expect(searchedDirectories).toEqual([documents]);
+		} finally {
+			await rm(home, { recursive: true, force: true });
+		}
 	});
 
 	test("supports spaces in home-path searches", async () => {
