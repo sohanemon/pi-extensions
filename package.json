@@ -24,7 +24,9 @@
       "./extensions/git-picker.ts",
       "./extensions/home-file-picker.ts",
       "./extensions/autocomplete-above-input.ts",
-      "./extensions/omarchy-awake.ts"
+      "./extensions/omarchy-awake.ts",
+      "./extensions/plan-write-router.ts",
+      "./extensions/codex-omarchy-auth.ts"
     ],
     "changelogPath": "./CHANGELOG.md"
   },
