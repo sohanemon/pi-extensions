@@ -169,18 +169,26 @@ function getCodexModelsFallback(): CodexProviderModel[] {
 }
 
 export default function(pi: ExtensionAPI): void {
-  const unregister = () => pi.unregisterProvider("openai-codex");
+  let active = true;
+  pi.on("session_shutdown", () => { active = false; });
+
+  const unregister = () => {
+    if (active) pi.unregisterProvider("openai-codex");
+  };
 
   async function resolveAndRegisterProvider() {
     const result = await getOmarchyCodexHome();
+    if (!active) return;
     const { home, accountId } = result;
 
     if (!home || !accountId) { unregister(); return; }
 
     const auth = await readCodexAuth(home);
+    if (!active) return;
     if (!auth?.tokens?.access_token) { unregister(); return; }
 
     const accessToken = await resolveAccessToken(auth.tokens);
+    if (!active) return;
     if (!accessToken) { unregister(); return; }
 
     const models = getCodexModelsFallback();
@@ -248,7 +256,7 @@ export default function(pi: ExtensionAPI): void {
       },
     };
 
-    pi.registerProvider("openai-codex", config);
+    if (active) pi.registerProvider("openai-codex", config);
   }
 
   async function resolveAccessToken(tokens: CodexAuth["tokens"]): Promise<string | null> {
@@ -275,7 +283,7 @@ export default function(pi: ExtensionAPI): void {
     description: "Force refresh Codex auth from Omarchy",
     handler: async (_args, ctx) => {
       await resolveAndRegisterProvider();
-      ctx.ui.notify("Codex auth refreshed from Omarchy", "info");
+      if (active) ctx.ui.notify("Codex auth refreshed from Omarchy", "info");
     },
   });
 }

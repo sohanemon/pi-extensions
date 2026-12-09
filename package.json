@@ -25,7 +25,7 @@
       "./extensions/home-file-picker.ts",
       "./extensions/autocomplete-above-input.ts",
       "./extensions/omarchy-awake.ts",
-      "./extensions/plan-write-router.ts",
+      "./extensions/virtual-models.ts",
       "./extensions/codex-omarchy-auth.ts"
     ],
     "changelogPath": "./CHANGELOG.md"
