@@ -1,4 +1,5 @@
-import type { ExtensionAPI, ProviderConfig } from "@earendil-works/pi-coding-agent";
+import { isModelType, type Model } from "@earendil-works/pi-ai";
+import type { ExtensionAPI, ProviderConfig, ProviderModelConfig } from "@earendil-works/pi-coding-agent";
 import { readFile } from "node:fs/promises";
 import { readFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
@@ -6,6 +7,8 @@ import { homedir } from "node:os";
 
 const CODEX_CLIENT_ID = "app_EMoamEEZ73f0CkXaXp7hrann";
 const CODEX_TOKEN_URL = "https://auth.openai.com/oauth/token";
+const CODEX_BASE_URL = "https://chatgpt.com/backend-api/codex";
+const MODEL_CATALOG_TTL_MS = 4 * 60 * 60 * 1000;
 
 const NO_ACCOUNT = { home: null as string | null, accountId: null as string | null, isPrimary: false } as const;
 
@@ -31,7 +34,22 @@ interface CodexHomeResult {
   isPrimary: boolean;
 }
 
-async function fetchCodexModels(baseUrl: string, accessToken: string, signal?: AbortSignal): Promise<any[]> {
+type CodexProviderModel = Extract<ProviderModelConfig, { reasoning: boolean }>;
+
+interface CodexRemoteModel {
+  slug: string;
+  display_name?: string;
+  supported_reasoning_levels?: unknown[];
+  input_modalities?: string[];
+  context_window?: number;
+  max_context_window?: number;
+  max_tokens?: number;
+}
+
+const isCodexRemoteModel = (value: unknown): value is CodexRemoteModel =>
+  typeof value === "object" && value !== null && "slug" in value && typeof value.slug === "string";
+
+async function fetchCodexModels(baseUrl: string, accessToken: string, signal: AbortSignal): Promise<CodexRemoteModel[]> {
   const modelUrl = baseUrl.endsWith("/") ? baseUrl + "models" : baseUrl + "/models";
   const url = modelUrl + "?client_version=0.274.0";
 
@@ -47,17 +65,19 @@ async function fetchCodexModels(baseUrl: string, accessToken: string, signal?: A
       console.warn(`[codex-omarchy-auth] Model discovery failed: HTTP ${response.status}`);
       return [];
     }
-    const data = await response.json() as any;
-    const candidate = Array.isArray(data) ? data : data?.data ?? data?.models;
-    if (!Array.isArray(candidate)) {
-      console.warn("[codex-omarchy-auth] Model discovery returned an unexpected response shape", {
-        topLevelType: Array.isArray(data) ? "array" : typeof data,
-        topLevelKeys: data && typeof data === "object" ? Object.keys(data) : [],
-      });
+    const data: unknown = await response.json();
+    const candidate = Array.isArray(data)
+      ? data
+      : typeof data === "object" && data !== null && "data" in data && Array.isArray(data.data)
+        ? data.data
+        : typeof data === "object" && data !== null && "models" in data && Array.isArray(data.models)
+          ? data.models
+          : null;
+    if (!candidate) {
+      console.warn("[codex-omarchy-auth] Model discovery returned an unexpected response shape");
       return [];
     }
-    const items = candidate;
-    return items;
+    return candidate.filter(isCodexRemoteModel);
   } catch (error) {
     console.warn("[codex-omarchy-auth] Model discovery request failed", error);
     return [];
@@ -90,7 +110,7 @@ async function getOmarchyCodexHome(): Promise<CodexHomeResult> {
 
     return { home, accountId, isPrimary: !!isPrimary };
   } catch {
-    // WARNING: swallow JSON parse / fs errors — provider retries on next poll
+    // WARNING: Swallow JSON parse / fs errors; manual refresh or extension reload retries.
     return NO_ACCOUNT;
   }
 }
@@ -142,12 +162,10 @@ function getExpiryFromToken(accessToken: string): number | null {
   return typeof exp === "number" ? exp * 1000 : null;
 }
 
-function getCodexModelsFallback() {
-  const models: any[] = [
+function getCodexModelsFallback(): CodexProviderModel[] {
+  return [
     { id: "gpt-6-luna", name: "GPT-6 Luna", reasoning: false, input: ["text"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 128000, maxTokens: 16384 },
   ];
-  // SAFETY: pi `ProviderModelConfig` type is not vendored; model fixture matches runtime API contract.
-  return models;
 }
 
 export default function(pi: ExtensionAPI): void {
@@ -169,40 +187,68 @@ export default function(pi: ExtensionAPI): void {
 
     const config: ProviderConfig = {
       name: "OpenAI Codex (Omarchy)",
-      baseUrl: "https://chatgpt.com/backend-api/codex",
+      baseUrl: CODEX_BASE_URL,
       apiKey: accessToken,
       api: "openai-responses",
       authHeader: true,
       models,
       refreshModels: async (context) => {
-        if (!context.allowNetwork || context.signal.aborted) return models;
+        const storedModels = (context.stored?.models ?? []).flatMap((model) => {
+          if (!isModelType(model, "chat") || model.provider !== "openai-codex" || model.api !== "openai-responses") return [];
+          return [{
+            id: model.id,
+            name: model.name,
+            reasoning: model.reasoning,
+            input: model.input,
+            cost: model.cost,
+            contextWindow: model.contextWindow,
+            maxTokens: model.maxTokens,
+          } satisfies ProviderModelConfig];
+        });
+        const fallbackModels = storedModels.length > 0 ? storedModels : models;
+        if (!context.allowNetwork || context.signal.aborted) return fallbackModels;
+        if (
+          !context.force &&
+          storedModels.length > 0 &&
+          context.stored?.checkedAt !== undefined &&
+          Date.now() - context.stored.checkedAt < MODEL_CATALOG_TTL_MS
+        ) return fallbackModels;
 
-        const discovered = await fetchCodexModels(
-          config.baseUrl ?? "https://chatgpt.com/backend-api/codex",
-          accessToken,
-          context.signal,
-        );
-        if (discovered.length > 0) {
-          return discovered
-            .filter((m: any) => typeof m.slug === "string" && m.slug.length > 0)
-            .map((m: any) => ({
-              id: m.slug,
-              name: m.display_name || m.slug,
-              reasoning: Array.isArray(m.supported_reasoning_levels) && m.supported_reasoning_levels.length > 0,
-              input: Array.isArray(m.input_modalities) && m.input_modalities.includes("image")
-                ? ["text", "image"]
-                : ["text"],
-              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-              contextWindow: m.context_window ?? m.max_context_window ?? 128000,
-              maxTokens: m.max_tokens ?? m.max_context_window ?? 16384,
-            }));
+        const signal = AbortSignal.any([context.signal, AbortSignal.timeout(8000)]);
+        const discovered = await fetchCodexModels(CODEX_BASE_URL, accessToken, signal);
+        const refreshedModels: CodexProviderModel[] = discovered.map((model) => ({
+          id: model.slug,
+          name: model.display_name || model.slug,
+          reasoning: (model.supported_reasoning_levels?.length ?? 0) > 0,
+          input: model.input_modalities?.includes("image") ? ["text", "image"] : ["text"],
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+          contextWindow: model.context_window ?? model.max_context_window ?? 128000,
+          maxTokens: model.max_tokens ?? model.max_context_window ?? 16384,
+        }));
+        if (refreshedModels.length === 0) return fallbackModels;
+
+        const persistedModels: Model<"openai-responses">[] = refreshedModels.map((model) => ({
+          id: model.id,
+          name: model.name,
+          provider: "openai-codex",
+          api: "openai-responses",
+          baseUrl: CODEX_BASE_URL,
+          input: model.input,
+          cost: model.cost,
+          contextWindow: model.contextWindow,
+          maxTokens: model.maxTokens,
+          reasoning: model.reasoning,
+        }));
+        try {
+          await context.publish({ persist: { models: persistedModels, checkedAt: Date.now() } });
+        } catch (error) {
+          console.warn("[codex-omarchy-auth] Could not persist discovered models", error);
         }
-
-        return models;
+        return refreshedModels;
       },
     };
 
-    pi.registerProvider("openai-codex", config as any);
+    pi.registerProvider("openai-codex", config);
   }
 
   async function resolveAccessToken(tokens: CodexAuth["tokens"]): Promise<string | null> {
@@ -222,11 +268,8 @@ export default function(pi: ExtensionAPI): void {
 
   const safe = (p: Promise<void>) => void p.catch((err) => console.error("[codex-omarchy-auth]", err));
 
-  // Register on startup (safe to fail — provider will retry on poll).
+  // NOTE: Pi invokes refreshModels for catalog discovery after registration.
   safe(resolveAndRegisterProvider());
-
-  // Poll every 30s to detect account changes and refresh tokens.
-  setInterval(() => safe(resolveAndRegisterProvider()), 30000);
 
   pi.registerCommand("codex-auth-refresh", {
     description: "Force refresh Codex auth from Omarchy",
