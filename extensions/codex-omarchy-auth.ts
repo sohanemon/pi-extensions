@@ -33,20 +33,33 @@ interface CodexHomeResult {
 
 async function fetchCodexModels(baseUrl: string, accessToken: string, signal?: AbortSignal): Promise<any[]> {
   const modelUrl = baseUrl.endsWith("/") ? baseUrl + "models" : baseUrl + "/models";
+  const url = modelUrl + "?client_version=0.274.0";
 
   try {
-    const response = await fetch(modelUrl, {
+    const response = await fetch(url, {
       headers: {
         Authorization: `Bearer ${accessToken}`,
         "Content-Type": "application/json",
       },
       signal,
     });
-    if (!response.ok) return [];
+    if (!response.ok) {
+      console.warn(`[codex-omarchy-auth] Model discovery failed: HTTP ${response.status}`);
+      return [];
+    }
     const data = await response.json() as any;
-    const items = Array.isArray(data) ? data : data?.data ?? [];
-    return Array.isArray(items) ? items : [];
-  } catch {
+    const candidate = Array.isArray(data) ? data : data?.data ?? data?.models;
+    if (!Array.isArray(candidate)) {
+      console.warn("[codex-omarchy-auth] Model discovery returned an unexpected response shape", {
+        topLevelType: Array.isArray(data) ? "array" : typeof data,
+        topLevelKeys: data && typeof data === "object" ? Object.keys(data) : [],
+      });
+      return [];
+    }
+    const items = candidate;
+    return items;
+  } catch (error) {
+    console.warn("[codex-omarchy-auth] Model discovery request failed", error);
     return [];
   }
 }
@@ -129,17 +142,9 @@ function getExpiryFromToken(accessToken: string): number | null {
   return typeof exp === "number" ? exp * 1000 : null;
 }
 
-function getCodexModels() {
+function getCodexModelsFallback() {
   const models: any[] = [
     { id: "gpt-6-luna", name: "GPT-6 Luna", reasoning: false, input: ["text"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 128000, maxTokens: 16384 },
-    { id: "gpt-6-sol", name: "GPT-6 Sol", reasoning: false, input: ["text"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 128000, maxTokens: 16384 },
-    { id: "gpt-6-astra", name: "GPT-6 Astra", reasoning: false, input: ["text"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 128000, maxTokens: 16384 },
-    { id: "gpt-6.1-luna", name: "GPT-6.1 Luna", reasoning: false, input: ["text"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 128000, maxTokens: 16384 },
-    { id: "gpt-6.1-sol", name: "GPT-6.1 Sol", reasoning: false, input: ["text"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 128000, maxTokens: 16384 },
-    { id: "gpt-6.1-terra", name: "GPT-6.1 Terra", reasoning: false, input: ["text"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 128000, maxTokens: 16384 },
-    { id: "gpt-6.2-luna", name: "GPT-6.2 Luna", reasoning: false, input: ["text"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 128000, maxTokens: 16384 },
-    { id: "gpt-6.2-sol", name: "GPT-6.2 Sol", reasoning: false, input: ["text"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 128000, maxTokens: 16384 },
-    { id: "gpt-6.2-astra", name: "GPT-6.2 Astra", reasoning: false, input: ["text"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 128000, maxTokens: 16384 },
   ];
   // SAFETY: pi `ProviderModelConfig` type is not vendored; model fixture matches runtime API contract.
   return models;
@@ -160,7 +165,7 @@ export default function(pi: ExtensionAPI): void {
     const accessToken = await resolveAccessToken(auth.tokens);
     if (!accessToken) { unregister(); return; }
 
-    const models = getCodexModels();
+    const models = getCodexModelsFallback();
 
     const config: ProviderConfig = {
       name: "OpenAI Codex (Omarchy)",
@@ -178,15 +183,19 @@ export default function(pi: ExtensionAPI): void {
           context.signal,
         );
         if (discovered.length > 0) {
-          return discovered.map((m: any) => ({
-            id: m.id,
-            name: m.name || m.id,
-            reasoning: false,
-            input: ["text"],
-            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-            contextWindow: m.context_window ?? m.contextWindow ?? 128000,
-            maxTokens: m.max_tokens ?? m.maxTokens ?? 16384,
-          }));
+          return discovered
+            .filter((m: any) => typeof m.slug === "string" && m.slug.length > 0)
+            .map((m: any) => ({
+              id: m.slug,
+              name: m.display_name || m.slug,
+              reasoning: Array.isArray(m.supported_reasoning_levels) && m.supported_reasoning_levels.length > 0,
+              input: Array.isArray(m.input_modalities) && m.input_modalities.includes("image")
+                ? ["text", "image"]
+                : ["text"],
+              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+              contextWindow: m.context_window ?? m.max_context_window ?? 128000,
+              maxTokens: m.max_tokens ?? m.max_context_window ?? 16384,
+            }));
         }
 
         return models;
